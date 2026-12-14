@@ -25,6 +25,8 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
     if not shutil.which("node") or not importlib.util.find_spec("yt_dlp"):
         raise Problem("YouTube音声の取得にはバックエンドにNode.jsとyt-dlpが必要です。", 503, "youtube_tools_unavailable")
     received = 0
+    denied_tunnels = 0
+    media_tunnels = 0
     connections: set[asyncio.Task] = set()
 
     async def relay(source: asyncio.StreamReader, target: asyncio.StreamWriter, incoming: bool):
@@ -38,6 +40,7 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
             await target.drain()
 
     async def tunnel(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        nonlocal denied_tunnels, media_tunnels
         task = asyncio.current_task()
         if task:
             connections.add(task)
@@ -48,12 +51,14 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
                 header = await reader.readuntil(b"\r\n\r\n")
                 method, authority, version = header.split(b"\r\n", 1)[0].decode("ascii").split()
                 if method != "CONNECT" or version not in {"HTTP/1.0", "HTTP/1.1"} or not HOST.fullmatch(authority):
+                    denied_tunnels += 1
                     writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                     return
                 domain = authority.removesuffix(":443")
                 records = await asyncio.get_running_loop().getaddrinfo(domain, 443, type=socket.SOCK_STREAM)
                 addresses = list(dict.fromkeys(record[4][0] for record in records))
                 if not addresses or not all(public_address(address) for address in addresses):
+                    denied_tunnels += 1
                     return
                 # Connect to a validated literal address, keeping end-to-end TLS in yt-dlp.
                 last_error = None
@@ -66,6 +71,8 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
                         last_error = exc
                 if upstream is None:
                     raise OSError("Upstream unavailable") from last_error
+                if domain == "googlevideo.com" or domain.endswith(".googlevideo.com"):
+                    media_tunnels += 1
                 writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 await writer.drain()
             workers = [
@@ -120,6 +127,7 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
             if b"not a bot" in diagnostic or b"sign in" in diagnostic:
                 raise Problem("YouTubeがログインを要求しています。この動画の音声を取得できません。", 422, "youtube_sign_in_required")
             failures = {
+                "proxy_error": (b"proxyerror", b"proxy error", b"tunnel connection failed"),
                 "rate_limited": (b"http error 429", b"too many requests"),
                 "access_denied": (b"http error 403", b"forbidden"),
                 "network_timeout": (b"timed out", b"timeout"),
@@ -127,10 +135,12 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
                 "media_unavailable": (b"video unavailable", b"video is unavailable"),
                 "no_audio_format": (b"requested format is not available", b"only images are available"),
                 "runtime_error": (b"challenge solving failed", b"no supported javascript runtime"),
-                "proxy_error": (b"proxyerror", b"proxy error", b"tunnel connection failed"),
             }
             reason = next((name for name, patterns in failures.items() if any(p in diagnostic for p in patterns)), "unknown")
-            logger.warning("YouTube audio extraction failed: reason=%s exit=%s received=%d", reason, process.returncode, received)
+            logger.warning(
+                "YouTube audio extraction failed: reason=%s exit=%s received=%d denied_tunnels=%d media_tunnels=%d",
+                reason, process.returncode, received, denied_tunnels, media_tunnels,
+            )
             if reason == "access_denied":
                 raise Problem("YouTubeがこのサーバーからの音声取得を拒否しました。お持ちのファイルは「ファイルから変換」で変換できます。", 422, "youtube_access_denied")
             raise Problem("YouTubeから音声を取得できませんでした。公開動画か、接続状況をご確認ください。", 422, "youtube_unavailable")
