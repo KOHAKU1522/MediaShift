@@ -27,6 +27,7 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
     received = 0
     denied_tunnels = 0
     media_tunnels = 0
+    denials: set[str] = set()
     connections: set[asyncio.Task] = set()
 
     async def relay(source: asyncio.StreamReader, target: asyncio.StreamWriter, incoming: bool):
@@ -52,6 +53,14 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
                 method, authority, version = header.split(b"\r\n", 1)[0].decode("ascii").split()
                 if method != "CONNECT" or version not in {"HTTP/1.0", "HTTP/1.1"} or not HOST.fullmatch(authority):
                     denied_tunnels += 1
+                    if method != "CONNECT" or version not in {"HTTP/1.0", "HTTP/1.1"}:
+                        denials.add("invalid_connect")
+                    else:
+                        host, _, port = authority.lower().rpartition(":")
+                        if re.fullmatch(r"(?:[a-z0-9-]+\.)*(?:youtube\.com|googlevideo\.com|youtube-nocookie\.com|googleapis\.com|gstatic\.com|google\.com)", host):
+                            denials.add(f"host_policy:{host}:{port}" if port.isdigit() else "invalid_port")
+                        else:
+                            denials.add("other_host")
                     writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                     return
                 domain = authority.removesuffix(":443")
@@ -59,6 +68,7 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
                 addresses = list(dict.fromkeys(record[4][0] for record in records))
                 if not addresses or not all(public_address(address) for address in addresses):
                     denied_tunnels += 1
+                    denials.add("dns_policy:" + ("media" if domain.endswith(".googlevideo.com") else "youtube"))
                     return
                 # Connect to a validated literal address, keeping end-to-end TLS in yt-dlp.
                 last_error = None
@@ -138,8 +148,8 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
             }
             reason = next((name for name, patterns in failures.items() if any(p in diagnostic for p in patterns)), "unknown")
             logger.warning(
-                "YouTube audio extraction failed: reason=%s exit=%s received=%d denied_tunnels=%d media_tunnels=%d",
-                reason, process.returncode, received, denied_tunnels, media_tunnels,
+                "YouTube audio extraction failed: reason=%s exit=%s received=%d denied_tunnels=%d media_tunnels=%d denials=%s",
+                reason, process.returncode, received, denied_tunnels, media_tunnels, ",".join(sorted(denials)),
             )
             if reason == "access_denied":
                 raise Problem("YouTubeがこのサーバーからの音声取得を拒否しました。お持ちのファイルは「ファイルから変換」で変換できます。", 422, "youtube_access_denied")
