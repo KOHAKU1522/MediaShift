@@ -54,7 +54,7 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
                 if method != "CONNECT" or version not in {"HTTP/1.0", "HTTP/1.1"} or not HOST.fullmatch(authority):
                     denied_tunnels += 1
                     if method != "CONNECT" or version not in {"HTTP/1.0", "HTTP/1.1"}:
-                        denials.add("invalid_connect")
+                        denials.add("google_verification" if "/sorry/" in authority else "invalid_connect")
                     else:
                         host, _, port = authority.lower().rpartition(":")
                         if re.fullmatch(r"(?:[a-z0-9-]+\.)*(?:youtube\.com|googlevideo\.com|youtube-nocookie\.com|googleapis\.com|gstatic\.com|google\.com)", host):
@@ -148,6 +148,8 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
                 "runtime_error": (b"challenge solving failed", b"no supported javascript runtime"),
             }
             reason = next((name for name, patterns in failures.items() if any(p in diagnostic for p in patterns)), "unknown")
+            if "google_verification" in denials:
+                reason = "google_verification"
             logger.warning(
                 "YouTube audio extraction failed: reason=%s exit=%s received=%d denied_tunnels=%d media_tunnels=%d denials=%s",
                 reason, process.returncode, received, denied_tunnels, media_tunnels, ",".join(sorted(denials)),
