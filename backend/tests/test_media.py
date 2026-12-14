@@ -11,7 +11,7 @@ from app.errors import Problem
 from app.main import app, store
 from app.media import tools_ready
 from app.providers import public_address, validate
-from app.youtube_audio import rejection_label
+from app.youtube_audio import HOST, rejection_label
 
 
 class ProvidersTest(unittest.TestCase):
@@ -20,6 +20,12 @@ class ProvidersTest(unittest.TestCase):
         self.assertEqual(rejection_label("GET", "http://rr1.googlevideo.com/path?token=value", "HTTP/1.1"), "unencrypted_media_request")
         self.assertEqual(rejection_label("CONNECT", "www.google.com:443", "HTTP/1.1"), "host_policy:www.google.com:443")
         self.assertEqual(rejection_label("CONNECT", "private.example.test:443", "HTTP/1.1"), "other_host")
+
+    def test_youtube_proxy_allows_only_the_exact_google_redirect_host(self):
+        self.assertTrue(HOST.fullmatch("www.google.com:443"))
+        self.assertFalse(HOST.fullmatch("www.google.com:80"))
+        self.assertFalse(HOST.fullmatch("accounts.google.com:443"))
+        self.assertFalse(HOST.fullmatch("www.google.com.example.test:443"))
 
     def test_connection_policy(self):
         for address in ("127.0.0.1", "169.254.169.254", "10.0.0.1", "100.64.0.1", "::1", "::ffff:127.0.0.1", "ff02::1"):

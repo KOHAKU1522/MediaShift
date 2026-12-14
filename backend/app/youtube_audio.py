@@ -17,7 +17,7 @@ from .media import stop
 from .providers import public_address
 
 ENABLED = os.getenv("ENABLE_YOUTUBE_AUDIO", "true").lower() == "true"
-HOST = re.compile(r"(?:[a-z0-9-]+\.)*(?:youtube\.com|googlevideo\.com):443", re.ASCII)
+HOST = re.compile(r"(?:(?:[a-z0-9-]+\.)*(?:youtube\.com|googlevideo\.com)|www\.google\.com):443", re.ASCII)
 CHUNK = 65536
 logger = logging.getLogger("uvicorn.error")
 
