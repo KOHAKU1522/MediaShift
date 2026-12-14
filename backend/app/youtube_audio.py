@@ -1,0 +1,128 @@
+import asyncio
+import importlib.util
+import json
+import os
+import re
+import shutil
+import socket
+import sys
+from contextlib import suppress
+from pathlib import Path
+
+from .config import MAX_BYTES, MAX_DURATION, TIMEOUT
+from .errors import Problem
+from .media import stop
+from .providers import public_address
+
+ENABLED = os.getenv("ENABLE_YOUTUBE_AUDIO", "true").lower() == "true"
+HOST = re.compile(r"(?:[a-z0-9-]+\.)*(?:youtube\.com|googlevideo\.com):443", re.ASCII)
+CHUNK = 65536
+
+
+async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
+    if not shutil.which("node") or not importlib.util.find_spec("yt_dlp"):
+        raise Problem("YouTube音声の取得にはバックエンドにNode.jsとyt-dlpが必要です。", 503, "youtube_tools_unavailable")
+    received = 0
+    connections: set[asyncio.Task] = set()
+
+    async def relay(source: asyncio.StreamReader, target: asyncio.StreamWriter, incoming: bool):
+        nonlocal received
+        while data := await source.read(CHUNK):
+            if incoming:
+                received += len(data)
+                if received > MAX_BYTES + 4 * 1024 * 1024:
+                    break
+            target.write(data)
+            await target.drain()
+
+    async def tunnel(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        task = asyncio.current_task()
+        if task:
+            connections.add(task)
+        upstream = None
+        workers = []
+        try:
+            async with asyncio.timeout(10):
+                header = await reader.readuntil(b"\r\n\r\n")
+                method, authority, version = header.split(b"\r\n", 1)[0].decode("ascii").split()
+                if method != "CONNECT" or version not in {"HTTP/1.0", "HTTP/1.1"} or not HOST.fullmatch(authority):
+                    writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                    return
+                domain = authority.removesuffix(":443")
+                records = await asyncio.get_running_loop().getaddrinfo(domain, 443, type=socket.SOCK_STREAM)
+                addresses = list(dict.fromkeys(record[4][0] for record in records))
+                if not addresses or not all(public_address(address) for address in addresses):
+                    return
+                # Connect to a validated literal address, keeping end-to-end TLS in yt-dlp.
+                last_error = None
+                for address in sorted(addresses, key=lambda item: ":" in item):
+                    try:
+                        async with asyncio.timeout(3):
+                            remote, upstream = await asyncio.open_connection(address, 443)
+                        break
+                    except (OSError, TimeoutError) as exc:
+                        last_error = exc
+                if upstream is None:
+                    raise OSError("Upstream unavailable") from last_error
+                writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                await writer.drain()
+            workers = [
+                asyncio.create_task(relay(reader, upstream, False)),
+                asyncio.create_task(relay(remote, writer, True)),
+            ]
+            await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED)
+        except (OSError, TimeoutError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+            pass
+        finally:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            if upstream:
+                upstream.close()
+            writer.close()
+            if task:
+                connections.discard(task)
+
+    server = await asyncio.start_server(tunnel, "127.0.0.1", 0, limit=16384)
+    port = server.sockets[0].getsockname()[1]
+    process = None
+    try:
+        async with server, asyncio.timeout(min(TIMEOUT, 90)):
+            # The URL is rebuilt from the validated ID. Ignore local configuration, plugins and cookies.
+            env = {key: value for key, value in os.environ.items() if key.lower() != "no_proxy"}
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-plugin-dirs",
+                "--no-cookies", "--no-cookies-from-browser", "--no-cache-dir", "--no-playlist",
+                "--no-remote-components", "--js-runtimes", "node", "--proxy", f"http://127.0.0.1:{port}",
+                "--socket-timeout", "10", "--retries", "0", "--extractor-retries", "0",
+                "--max-filesize", str(MAX_BYTES), "--match-filters", f"duration <= {MAX_DURATION} & !is_live",
+                "--format", "bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]",
+                "--output", str(path) + ".%(ext)s", "--restrict-filenames",
+                "--print", "after_move:%(title)j", "--no-simulate", "--no-progress",
+                "--", f"https://www.youtube.com/watch?v={video_id}",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
+            )
+            stdout, stderr = await process.communicate()
+            for extension in (".m4a", ".webm"):
+                output = path.with_suffix(extension)
+                if process.returncode == 0 and output.is_file():
+                    if 0 < output.stat().st_size <= MAX_BYTES:
+                        try:
+                            title = str(json.loads(stdout.decode("utf-8").strip()))[:120]
+                        except (ValueError, UnicodeError):
+                            title = video_id
+                        return output, title or video_id
+            if received > MAX_BYTES:
+                raise Problem("音声ファイルがサイズの上限を超えています。", 413, "too_large")
+            if b"not a bot" in stderr.lower() or b"sign in" in stderr.lower():
+                raise Problem("YouTubeがログインを要求しています。この動画の音声を取得できません。", 422, "youtube_sign_in_required")
+            raise Problem("YouTubeから音声を取得できませんでした。公開動画か、接続状況をご確認ください。", 422, "youtube_unavailable")
+    except TimeoutError as exc:
+        raise Problem("YouTubeの音声取得が制限時間を超えました。", 504, "youtube_timeout") from exc
+    finally:
+        if process:
+            with suppress(ProcessLookupError):
+                await stop(process)
+        for task in list(connections):
+            task.cancel()
+        await asyncio.gather(*connections, return_exceptions=True)

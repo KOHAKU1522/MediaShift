@@ -1,0 +1,13 @@
+.env
+.env.local
+.env.*.local
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.venv/
+.mediashift-temp/
+.npm-cache/
+.verify/
+.ffmpeg.zip
+.netlify/

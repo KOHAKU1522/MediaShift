@@ -1,0 +1,41 @@
+services:
+  backend:
+    build: ./backend
+    environment:
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-100}
+      MAX_DURATION_SECONDS: ${MAX_DURATION_SECONDS:-1800}
+      MAX_CONVERSIONS: ${MAX_CONVERSIONS:-2}
+      CONVERSION_TIMEOUT_SECONDS: ${CONVERSION_TIMEOUT_SECONDS:-600}
+      FILE_TTL_SECONDS: ${FILE_TTL_SECONDS:-1800}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-20}
+      MAX_PENDING_JOBS: ${MAX_PENDING_JOBS:-8}
+      MAX_STORED_MEDIA: ${MAX_STORED_MEDIA:-24}
+      MAX_STORED_JOBS: ${MAX_STORED_JOBS:-48}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      ENABLE_DIRECT_MEDIA: ${ENABLE_DIRECT_MEDIA:-false}
+      DIRECT_MEDIA_HOSTS: ${DIRECT_MEDIA_HOSTS:-}
+      ENABLE_YOUTUBE_METADATA: ${ENABLE_YOUTUBE_METADATA:-true}
+      ENABLE_YOUTUBE_AUDIO: ${ENABLE_YOUTUBE_AUDIO:-true}
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    tmpfs:
+      - /tmp:mode=1777,size=256m,noexec,nosuid,nodev
+      - /media-work:uid=10001,gid=10001,mode=0700,size=${MEDIA_TMPFS_SIZE:-2g},noexec,nosuid,nodev
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 15s
+      timeout: 4s
+      retries: 4
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${FRONTEND_PORT:-5173}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy

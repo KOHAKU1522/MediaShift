@@ -1,0 +1,9 @@
+{
+  "name": "mediashift-workspace",
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix frontend run dev",
+    "dev:lan": "npm --prefix frontend run dev:lan",
+    "build": "npm --prefix frontend run build"
+  }
+}
