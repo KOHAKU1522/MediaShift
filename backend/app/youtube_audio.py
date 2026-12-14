@@ -9,6 +9,7 @@ import socket
 import sys
 from contextlib import suppress
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .config import MAX_BYTES, MAX_DURATION, TIMEOUT
 from .errors import Problem
@@ -19,6 +20,25 @@ ENABLED = os.getenv("ENABLE_YOUTUBE_AUDIO", "true").lower() == "true"
 HOST = re.compile(r"(?:[a-z0-9-]+\.)*(?:youtube\.com|googlevideo\.com):443", re.ASCII)
 CHUNK = 65536
 logger = logging.getLogger("uvicorn.error")
+
+
+def rejection_label(method: str, authority: str, version: str) -> str:
+    if method != "CONNECT":
+        try:
+            target = urlsplit(authority)
+            if target.hostname in {"www.google.com", "google.com"} and target.path.startswith("/sorry/"):
+                return "google_verification"
+            if target.scheme == "http" and target.hostname and HOST.fullmatch(f"{target.hostname}:443"):
+                return "unencrypted_media_request"
+        except ValueError:
+            pass
+        return "http_proxy_request"
+    if version not in {"HTTP/1.0", "HTTP/1.1"}:
+        return "invalid_connect_version"
+    host, _, port = authority.lower().rpartition(":")
+    if re.fullmatch(r"(?:[a-z0-9-]+\.)*(?:youtube\.com|googlevideo\.com|youtube-nocookie\.com|googleapis\.com|gstatic\.com|google\.com)", host):
+        return f"host_policy:{host}:{port}" if port.isdigit() else "invalid_port"
+    return "other_host"
 
 
 async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
@@ -53,14 +73,7 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
                 method, authority, version = header.split(b"\r\n", 1)[0].decode("ascii").split()
                 if method != "CONNECT" or version not in {"HTTP/1.0", "HTTP/1.1"} or not HOST.fullmatch(authority):
                     denied_tunnels += 1
-                    if method != "CONNECT" or version not in {"HTTP/1.0", "HTTP/1.1"}:
-                        denials.add("google_verification" if "/sorry/" in authority else "invalid_connect")
-                    else:
-                        host, _, port = authority.lower().rpartition(":")
-                        if re.fullmatch(r"(?:[a-z0-9-]+\.)*(?:youtube\.com|googlevideo\.com|youtube-nocookie\.com|googleapis\.com|gstatic\.com|google\.com)", host):
-                            denials.add(f"host_policy:{host}:{port}" if port.isdigit() else "invalid_port")
-                        else:
-                            denials.add("other_host")
+                    denials.add(rejection_label(method, authority, version))
                     writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                     return
                 domain = authority.removesuffix(":443")
