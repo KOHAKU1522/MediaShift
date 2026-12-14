@@ -1,12 +1,15 @@
+import asyncio
 import json
 import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from app import youtube_audio
 from app.errors import Problem
 from app.main import app, store
 from app.media import tools_ready
@@ -26,6 +29,12 @@ class ProvidersTest(unittest.TestCase):
         self.assertFalse(HOST.fullmatch("www.google.com:80"))
         self.assertFalse(HOST.fullmatch("accounts.google.com:443"))
         self.assertFalse(HOST.fullmatch("www.google.com.example.test:443"))
+
+    def test_youtube_rate_limit_cooldown_rejects_new_attempts(self):
+        with patch.object(youtube_audio, "rate_limited_until", time.monotonic() + 120):
+            with self.assertRaises(Problem) as failure:
+                asyncio.run(youtube_audio.extract_audio("jNQXAC9IVRw", Path("unused")))
+        self.assertEqual(failure.exception.status, 429)
 
     def test_connection_policy(self):
         for address in ("127.0.0.1", "169.254.169.254", "10.0.0.1", "100.64.0.1", "::1", "::ffff:127.0.0.1", "ff02::1"):

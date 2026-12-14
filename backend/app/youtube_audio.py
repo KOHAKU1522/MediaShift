@@ -7,6 +7,7 @@ import re
 import shutil
 import socket
 import sys
+import time
 from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -20,6 +21,8 @@ ENABLED = os.getenv("ENABLE_YOUTUBE_AUDIO", "true").lower() == "true"
 HOST = re.compile(r"(?:(?:[a-z0-9-]+\.)*(?:youtube\.com|googlevideo\.com)|www\.google\.com):443", re.ASCII)
 CHUNK = 65536
 logger = logging.getLogger("uvicorn.error")
+rate_limited_until = 0.0
+RATE_LIMIT_PAUSE_SECONDS = 120
 
 
 def rejection_label(method: str, authority: str, version: str) -> str:
@@ -42,6 +45,9 @@ def rejection_label(method: str, authority: str, version: str) -> str:
 
 
 async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
+    global rate_limited_until
+    if time.monotonic() < rate_limited_until:
+        raise Problem("YouTube側の一時的な取得制限に達しました。時間を空けて再試行してください。", 429, "youtube_rate_limited")
     if not shutil.which("node") or not importlib.util.find_spec("yt_dlp"):
         raise Problem("YouTube音声の取得にはバックエンドにNode.jsとyt-dlpが必要です。", 503, "youtube_tools_unavailable")
     received = 0
@@ -169,6 +175,9 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
             )
             if reason == "google_verification":
                 raise Problem("Googleがこのサーバーに追加の確認を求めているため、YouTubeの音声を取得できません。", 422, "youtube_verification_required")
+            if reason == "rate_limited":
+                rate_limited_until = time.monotonic() + RATE_LIMIT_PAUSE_SECONDS
+                raise Problem("YouTube側の一時的な取得制限に達しました。時間を空けて再試行してください。", 429, "youtube_rate_limited")
             if reason == "access_denied":
                 raise Problem("YouTubeがこのサーバーからの音声取得を拒否しました。お持ちのファイルは「ファイルから変換」で変換できます。", 422, "youtube_access_denied")
             raise Problem("YouTubeから音声を取得できませんでした。公開動画か、接続状況をご確認ください。", 422, "youtube_unavailable")
