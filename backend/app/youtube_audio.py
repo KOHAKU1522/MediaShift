@@ -137,6 +137,7 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
             if b"not a bot" in diagnostic or b"sign in" in diagnostic:
                 raise Problem("YouTubeがログインを要求しています。この動画の音声を取得できません。", 422, "youtube_sign_in_required")
             failures = {
+                "google_verification": (b"/sorry/", b"unusual traffic", b"recaptcha"),
                 "proxy_error": (b"proxyerror", b"proxy error", b"tunnel connection failed"),
                 "rate_limited": (b"http error 429", b"too many requests"),
                 "access_denied": (b"http error 403", b"forbidden"),
@@ -151,6 +152,8 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
                 "YouTube audio extraction failed: reason=%s exit=%s received=%d denied_tunnels=%d media_tunnels=%d denials=%s",
                 reason, process.returncode, received, denied_tunnels, media_tunnels, ",".join(sorted(denials)),
             )
+            if reason == "google_verification":
+                raise Problem("Googleがこのサーバーに追加の確認を求めているため、YouTubeの音声を取得できません。", 422, "youtube_verification_required")
             if reason == "access_denied":
                 raise Problem("YouTubeがこのサーバーからの音声取得を拒否しました。お持ちのファイルは「ファイルから変換」で変換できます。", 422, "youtube_access_denied")
             raise Problem("YouTubeから音声を取得できませんでした。公開動画か、接続状況をご確認ください。", 422, "youtube_unavailable")
