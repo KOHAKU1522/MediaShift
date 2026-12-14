@@ -131,6 +131,8 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
             }
             reason = next((name for name, patterns in failures.items() if any(p in diagnostic for p in patterns)), "unknown")
             logger.warning("YouTube audio extraction failed: reason=%s exit=%s received=%d", reason, process.returncode, received)
+            if reason == "access_denied":
+                raise Problem("YouTubeがこのサーバーからの音声取得を拒否しました。お持ちのファイルは「ファイルから変換」で変換できます。", 422, "youtube_access_denied")
             raise Problem("YouTubeから音声を取得できませんでした。公開動画か、接続状況をご確認ください。", 422, "youtube_unavailable")
     except TimeoutError as exc:
         raise Problem("YouTubeの音声取得が制限時間を超えました。", 504, "youtube_timeout") from exc
