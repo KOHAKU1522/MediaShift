@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: mediashift-kohaku1522-api
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: backend
+    healthCheckPath: /api/health
+    envVars:
+      - key: CORS_ORIGINS
+        value: https://mediashift-kohaku1522.netlify.app
+      - key: MAX_CONVERSIONS
+        value: "1"
+      - key: MAX_PENDING_JOBS
+        value: "2"
+      - key: MAX_STORED_MEDIA
+        value: "8"
+      - key: MAX_STORED_JOBS
+        value: "16"

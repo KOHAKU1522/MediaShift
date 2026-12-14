@@ -101,6 +101,8 @@ React/Vite の画面 → 同一オリジンのプロキシ → FastAPI → FFpro
 
 `netlify.toml` は Git リポジトリからフロントエンドをビルドする設定です。変換用の FastAPI・FFmpeg は別の HTTPS ホストで動かし、Netlify のビルド環境変数 `VITE_API_BASE_URL` にその API の URL（例 `https://api.example.com/api`）を設定します。フロントエンドから直接 API に接続するため、バックエンドの `CORS_ORIGINS` には Netlify の公開 URL のオリジンを追加します。
 
+`render.yaml` は Render の無料 Web サービス向けの設定です。Render では変換を一度に 1 件実行します。休止や再起動で一時ファイルとジョブが削除された場合は、元の URL またはファイルから変換し直してください。
+
 一般公開前に、ジョブ所有者の管理、利用者別クォータ、負荷・ディスク対策、ワーカーのネットワーク隔離、監視、TLS、プロキシ制限を用意してください。変換ジョブは現在、単一 API プロセスのメモリで管理します。
 
 ## テスト
