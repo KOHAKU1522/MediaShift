@@ -23,6 +23,7 @@ CHUNK = 65536
 logger = logging.getLogger("uvicorn.error")
 rate_limited_until = 0.0
 RATE_LIMIT_PAUSE_SECONDS = 120
+DOWNLOAD_STARTED = b"mediashift-audio-download"
 
 
 def rejection_label(method: str, authority: str, version: str) -> str:
@@ -132,22 +133,25 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
                 sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-plugin-dirs",
                 "--no-cookies", "--no-cookies-from-browser", "--no-cache-dir", "--no-playlist",
                 "--no-remote-components", "--js-runtimes", "node", "--proxy", f"http://127.0.0.1:{port}",
-                "--socket-timeout", "10", "--retries", "0", "--extractor-retries", "0",
+                "--socket-timeout", "10", "--retries", "0", "--extractor-retries", "0", "--sleep-requests", "1",
                 "--max-filesize", str(MAX_BYTES), "--match-filters", f"duration <= {MAX_DURATION} & !is_live",
                 "--format", "bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]",
                 "--output", str(path) + ".%(ext)s", "--restrict-filenames",
+                "--print", f"before_dl:{DOWNLOAD_STARTED.decode()}",
                 "--print", "after_move:%(title)j", "--no-simulate", "--no-progress",
                 "--", f"https://www.youtube.com/watch?v={video_id}",
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
             )
             stdout, stderr = await process.communicate()
+            output_lines = stdout.splitlines()
+            stage = "download" if DOWNLOAD_STARTED in output_lines else "before_download"
             for extension in (".m4a", ".webm"):
                 output = path.with_suffix(extension)
                 if process.returncode == 0 and output.is_file():
                     if 0 < output.stat().st_size <= MAX_BYTES:
                         try:
-                            title = str(json.loads(stdout.decode("utf-8").strip()))[:120]
-                        except (ValueError, UnicodeError):
+                            title = str(json.loads(output_lines[-1].decode("utf-8")))[:120]
+                        except (IndexError, ValueError, UnicodeError):
                             title = video_id
                         return output, title or video_id
             if received > MAX_BYTES:
@@ -170,8 +174,8 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
             if "google_verification" in denials:
                 reason = "google_verification"
             logger.warning(
-                "YouTube audio extraction failed: reason=%s exit=%s received=%d denied_tunnels=%d media_tunnels=%d denials=%s",
-                reason, process.returncode, received, denied_tunnels, media_tunnels, ",".join(sorted(denials)),
+                "YouTube audio extraction failed: stage=%s reason=%s exit=%s received=%d denied_tunnels=%d media_tunnels=%d denials=%s",
+                stage, reason, process.returncode, received, denied_tunnels, media_tunnels, ",".join(sorted(denials)),
             )
             if reason == "google_verification":
                 raise Problem("Googleがこのサーバーに追加の確認を求めているため、YouTubeの音声を取得できません。", 422, "youtube_verification_required")
