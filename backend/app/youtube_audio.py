@@ -1,6 +1,7 @@
 import asyncio
 import importlib.util
 import json
+import logging
 import os
 import re
 import shutil
@@ -17,6 +18,7 @@ from .providers import public_address
 ENABLED = os.getenv("ENABLE_YOUTUBE_AUDIO", "true").lower() == "true"
 HOST = re.compile(r"(?:[a-z0-9-]+\.)*(?:youtube\.com|googlevideo\.com):443", re.ASCII)
 CHUNK = 65536
+logger = logging.getLogger("uvicorn.error")
 
 
 async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
@@ -114,8 +116,21 @@ async def extract_audio(video_id: str, path: Path) -> tuple[Path, str]:
                         return output, title or video_id
             if received > MAX_BYTES:
                 raise Problem("音声ファイルがサイズの上限を超えています。", 413, "too_large")
-            if b"not a bot" in stderr.lower() or b"sign in" in stderr.lower():
+            diagnostic = stderr.lower()
+            if b"not a bot" in diagnostic or b"sign in" in diagnostic:
                 raise Problem("YouTubeがログインを要求しています。この動画の音声を取得できません。", 422, "youtube_sign_in_required")
+            failures = {
+                "rate_limited": (b"http error 429", b"too many requests"),
+                "access_denied": (b"http error 403", b"forbidden"),
+                "network_timeout": (b"timed out", b"timeout"),
+                "tls_error": (b"certificate verify failed", b"ssl:"),
+                "media_unavailable": (b"video unavailable", b"video is unavailable"),
+                "no_audio_format": (b"requested format is not available", b"only images are available"),
+                "runtime_error": (b"challenge solving failed", b"no supported javascript runtime"),
+                "proxy_error": (b"proxyerror", b"proxy error", b"tunnel connection failed"),
+            }
+            reason = next((name for name, patterns in failures.items() if any(p in diagnostic for p in patterns)), "unknown")
+            logger.warning("YouTube audio extraction failed: reason=%s exit=%s received=%d", reason, process.returncode, received)
             raise Problem("YouTubeから音声を取得できませんでした。公開動画か、接続状況をご確認ください。", 422, "youtube_unavailable")
     except TimeoutError as exc:
         raise Problem("YouTubeの音声取得が制限時間を超えました。", 504, "youtube_timeout") from exc

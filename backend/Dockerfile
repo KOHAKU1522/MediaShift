@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certi
     && install -d -m 0700 -o media -g media /media-work
 WORKDIR /app
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
+RUN node --version
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
